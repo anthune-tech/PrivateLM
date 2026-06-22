@@ -5,6 +5,7 @@
 #include <ctime>
 #include <cstring>
 #include <android/log.h>
+#include <vulkan/vulkan.h>
 #include "llama.cpp/include/llama.h"
 #define LOG_TAG "LlamaJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -154,11 +155,88 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeDetect
     jlong defaults[2] = {-1L, -1L};
     env->SetLongArrayRegion(outStats, 0, 2, defaults);
 
-    // Vulkan GPU detection is disabled on Android to avoid driver crashes
-    // on older devices (e.g., Adreno 630). llama.cpp inference already runs
-    // on CPU (GGML_VULKAN=OFF), so GPU layers are not used anyway.
-    LOGI("nativeDetectGpu: skipped — CPU-only mode on Android");
-    return nullptr;
+    // Enumerate Vulkan physical devices
+    VkInstance instance = VK_NULL_HANDLE;
+    VkApplicationInfo appInfo = {};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "PrivateLM";
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.apiVersion = VK_API_VERSION_1_0;
+
+    VkInstanceCreateInfo instanceCreateInfo = {};
+    instanceCreateInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceCreateInfo.pApplicationInfo = &appInfo;
+
+    VkResult result = vkCreateInstance(&instanceCreateInfo, nullptr, &instance);
+    if (result != VK_SUCCESS) {
+        LOGE("nativeDetectGpu: Failed to create Vulkan instance: %d", result);
+        return nullptr;
+    }
+
+    uint32_t deviceCount = 0;
+    result = vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
+    if (result != VK_SUCCESS || deviceCount == 0) {
+        LOGI("nativeDetectGpu: No Vulkan devices found");
+        vkDestroyInstance(instance, nullptr);
+        return nullptr;
+    }
+
+    std::vector<VkPhysicalDevice> devices(deviceCount);
+    vkEnumeratePhysicalDevices(instance, &deviceCount, devices.data());
+
+    // Use the first Vulkan device
+    VkPhysicalDevice physicalDevice = devices[0];
+
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physicalDevice, &props);
+
+    // Check for compute queue support
+    uint32_t queueFamilyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, queueFamilies.data());
+
+    bool hasCompute = false;
+    for (const auto& qf : queueFamilies) {
+        if (qf.queueFlags & VK_QUEUE_COMPUTE_BIT) {
+            hasCompute = true;
+            break;
+        }
+    }
+
+    if (!hasCompute) {
+        LOGI("nativeDetectGpu: Vulkan device '%s' has no compute queue", props.deviceName);
+        vkDestroyInstance(instance, nullptr);
+        return nullptr;
+    }
+
+    // Get device memory properties for VRAM estimation
+    VkPhysicalDeviceMemoryProperties memProps;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProps);
+
+    // Find the largest device-local heap (this is UMA on Android, so it's system RAM)
+    int64_t maxHeapSize = 0;
+    for (uint32_t i = 0; i < memProps.memoryHeapCount; i++) {
+        if (memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            if ((int64_t)memProps.memoryHeaps[i].size > maxHeapSize) {
+                maxHeapSize = (int64_t)memProps.memoryHeaps[i].size;
+            }
+        }
+    }
+
+    // Fill output stats
+    jlong stats[2] = {
+        static_cast<jlong>(props.apiVersion),
+        maxHeapSize
+    };
+    env->SetLongArrayRegion(outStats, 0, 2, stats);
+
+    vkDestroyInstance(instance, nullptr);
+
+    jstring gpuName = env->NewStringUTF(props.deviceName);
+    LOGI("nativeDetectGpu: Found Vulkan device: %s (api=0x%x, mem=%lld MB)",
+         props.deviceName, props.apiVersion, (long long)(maxHeapSize / (1024 * 1024)));
+    return gpuName;
 }
 
 extern "C" JNIEXPORT void JNICALL

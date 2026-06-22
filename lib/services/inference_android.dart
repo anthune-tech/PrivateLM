@@ -88,13 +88,13 @@ class InferenceEngine {
         if (gpuNum >= 700) {
           gpuLayers = 99;
           print('[Inference] ✓ High-end GPU ($gpuNum) → full offload');
-        } else if (gpuNum >= 650) {
+        } else if (gpuNum >= 500) {
           gpuLayers = gpu.recommendedGpuLayers;
-          print('[Inference] ✓ Upper-mid GPU ($gpuNum) → $gpuLayers layers');
+          print('[Inference] ✓ GPU ($gpuNum) → $gpuLayers layers');
         } else {
           gpuLayers = 0;
           print(
-              '[Inference] Mid-range GPU ($gpuNum) — CPU is faster, skipping GPU');
+              '[Inference] Low-end GPU ($gpuNum) — CPU is faster, skipping GPU');
         }
       }
     } catch (e) {
