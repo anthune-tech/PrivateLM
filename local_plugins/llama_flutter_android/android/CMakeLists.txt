@@ -51,12 +51,12 @@ add_library(llama_jni SHARED
     src/main/cpp/jni_wrapper.cpp
 )
 
-target_link_libraries(llama_jni
+target_link_libraries(llama_jni PRIVATE
     llama
     c++_shared
     android
     log
-    Vulkan::Vulkan
+    -lvulkan
 )
 
 target_include_directories(llama_jni PRIVATE

@@ -50,15 +50,24 @@ if(ANDROID)
     endif()
 
     # Vulkan headers: NDK sysroot already contains vulkan_core.h
-    # Check for vulkan.hpp in NDK or use sysroot
-    set(_VULKAN_HPP_CANDIDATE "${_ANDROID_NDK}/sources/third_party/vulkan/src/include")
-    if(EXISTS "${_VULKAN_HPP_CANDIDATE}/vulkan/vulkan.hpp")
-        set(Vulkan_INCLUDE_DIRS "${_VULKAN_HPP_CANDIDATE}")
+    # Use cloned Vulkan-Headers for vulkan.hpp which ggml-vulkan requires
+    get_filename_component(_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" DIRECTORY)
+    set(_VULKAN_HPP_DIR "${_CMAKE_DIR}/src/main/cpp/vulkan-headers/include")
+    if(EXISTS "${_VULKAN_HPP_DIR}/vulkan/vulkan.hpp")
+        set(Vulkan_INCLUDE_DIRS "${_VULKAN_HPP_DIR}")
         message(STATUS "Vulkan headers (with vulkan.hpp): ${Vulkan_INCLUDE_DIRS}")
     else()
-        # NDK sysroot has vulkan_core.h but not vulkan.hpp
-        # ggml-vulkan only needs vulkan_core.h for compilation
-        set(Vulkan_INCLUDE_DIRS "${_ANDROID_NDK}/sysroot/usr/include")
+        # Fallback: NDK sysroot has vulkan_core.h but not vulkan.hpp
+        # NDK r26+ moved sysroot under toolchains/llvm/prebuilt/<host>/sysroot
+        if(EXISTS "${_ANDROID_NDK}/sysroot/usr/include")
+            set(Vulkan_INCLUDE_DIRS "${_ANDROID_NDK}/sysroot/usr/include")
+        elseif(CMAKE_SYSROOT)
+            set(Vulkan_INCLUDE_DIRS "${CMAKE_SYSROOT}/usr/include")
+        else()
+            message(WARNING "NDK sysroot not found. Vulkan backend will not be available.")
+            set(Vulkan_FOUND FALSE)
+            return()
+        endif()
         message(STATUS "Vulkan headers (sysroot only): ${Vulkan_INCLUDE_DIRS}")
     endif()
 

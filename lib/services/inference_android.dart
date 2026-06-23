@@ -37,6 +37,8 @@ class InferenceEngine {
   bool _isLiteRt = false;
   bool _disposed = false;
   bool _hasLoadedModel = false;
+  int _contextSize = 2048;
+  int _maxTokens = 1024;
   String? _liteConversationSystemPrompt;
   double? _liteConversationTemperature;
   bool _liteConversationHasMessages = false;
@@ -54,6 +56,7 @@ class InferenceEngine {
     void Function(double)? onProgress,
   }) async {
     _disposed = false;
+    _contextSize = contextSize;
     final runtime = _runtimeFor(modelPath, modelRuntime);
     if (runtime == 'litert') {
       return _loadLiteRtModel(
@@ -302,6 +305,7 @@ class InferenceEngine {
     String? audioPath,
     void Function(String token)? onToken,
   }) async {
+    _maxTokens = maxTokens;
     if (_isLiteRt) {
       return _generateLiteRt(
         prompt: prompt,
@@ -346,7 +350,9 @@ class InferenceEngine {
     try {
       final messages = _buildChatMessages(
           prompt, conversationHistory, systemPrompt,
-          imagePath: imagePath);
+          imagePath: imagePath,
+          maxTokens: maxTokens,
+          contextSize: _contextSize);
       stream = _controller!.generateChat(
         messages: messages,
         template: null,
@@ -412,8 +418,8 @@ class InferenceEngine {
       },
     );
 
-    // Prefill timeout
-    _idleTimer = Timer(const Duration(seconds: 60), () {
+    // Prefill timeout — increased to 120s for large conversation contexts
+    _idleTimer = Timer(const Duration(seconds: 120), () {
       if (tokenCount == 0) {
         finish(
             'ERROR: Model did not respond. Try a smaller model or shorter conversation.');
@@ -570,7 +576,7 @@ class InferenceEngine {
       },
     );
 
-    _idleTimer = Timer(const Duration(seconds: 60), () {
+    _idleTimer = Timer(const Duration(seconds: 120), () {
       if (tokenCount == 0) {
         finish('ERROR: LiteRT-LM model did not respond. Try a smaller model.');
       }
@@ -780,28 +786,47 @@ class InferenceEngine {
     return false;
   }
 
+  int _estimateTokens(String text) {
+    return (text.length / 4).ceil();
+  }
+
   List<ChatMessage> _buildChatMessages(
     String prompt,
     List<Map<String, String>>? history,
     String systemPrompt, {
     String? imagePath,
+    int maxTokens = 1024,
+    int contextSize = 2048,
   }) {
     final messages = <ChatMessage>[];
     messages.add(ChatMessage(role: 'system', content: systemPrompt));
 
+    final budget = contextSize - maxTokens - _estimateTokens(systemPrompt) -
+        _estimateTokens(prompt) - 32;
+    var used = _estimateTokens(systemPrompt) + _estimateTokens(prompt) + 16;
+
     if (history != null && history.isNotEmpty) {
-      var recent = history.length > 16
-          ? history.sublist(history.length - 16)
-          : List.of(history);
+      var recent = List<Map<String, String>>.from(history);
       if (recent.isNotEmpty &&
           recent.last['role'] == 'user' &&
           recent.last['content'] == prompt) {
         recent = recent.sublist(0, recent.length - 1);
       }
-      for (final msg in recent) {
-        final content = msg['content'] ?? '';
-        messages
-            .add(ChatMessage(role: msg['role'] ?? 'user', content: content));
+      for (int i = recent.length - 1; i >= 0; i--) {
+        final content = recent[i]['content'] ?? '';
+        final charBudget = (budget - used).clamp(0, budget) * 4;
+        final truncated =
+            content.length > charBudget && charBudget > 0
+                ? '${content.substring(0, charBudget)}...'
+                : content;
+        if (used + _estimateTokens(truncated) > budget && messages.length > 1) {
+          break;
+        }
+        used += _estimateTokens(truncated);
+        messages.insert(
+            1,
+            ChatMessage(
+                role: recent[i]['role'] ?? 'user', content: truncated));
       }
     }
 
@@ -831,14 +856,19 @@ class InferenceEngine {
       String msg, List<Map<String, String>>? history, String sys) {
     final buf = StringBuffer();
     buf.write('<|im_start|>system\n$sys<|im_end|>\n');
+    final budget = (_contextSize - _maxTokens) * 4;
+    var used = sys.length + msg.length + 64;
     if (history != null) {
-      final recent =
-          history.length > 8 ? history.sublist(history.length - 8) : history;
-      for (final m in recent) {
-        final content = m['content'] ?? '';
-        final trunc =
-            content.length > 300 ? '${content.substring(0, 300)}...' : content;
-        buf.write('<|im_start|>${m['role'] ?? 'user'}\n$trunc<|im_end|>\n');
+      for (int i = history.length - 1; i >= 0; i--) {
+        final content = history[i]['content'] ?? '';
+        final charBudget = ((budget - used) ~/ 3).clamp(0, budget);
+        if (charBudget < 32 && buf.length > 0) break;
+        final trunc = content.length > charBudget && charBudget > 0
+            ? '${content.substring(0, charBudget)}...'
+            : content;
+        used += trunc.length + 32;
+        final role = history[i]['role'] ?? 'user';
+        buf.write('<|im_start|>$role\n$trunc<|im_end|>\n');
       }
     }
     buf.write('<|im_start|>user\n$msg<|im_end|>\n<|im_start|>assistant\n');
@@ -850,14 +880,18 @@ class InferenceEngine {
     final buf = StringBuffer();
     buf.write(
         '<start_of_turn>user\n$sys<end_of_turn>\n<start_of_turn>model\nUnderstood.<end_of_turn>\n');
+    final budget = (_contextSize - _maxTokens) * 4;
+    var used = sys.length + msg.length + 80;
     if (history != null) {
-      final recent =
-          history.length > 4 ? history.sublist(history.length - 4) : history;
-      for (final m in recent) {
-        final role = m['role'] == 'assistant' ? 'model' : 'user';
-        final content = m['content'] ?? '';
-        final trunc =
-            content.length > 300 ? '${content.substring(0, 300)}...' : content;
+      for (int i = history.length - 1; i >= 0; i--) {
+        final content = history[i]['content'] ?? '';
+        final charBudget = ((budget - used) ~/ 3).clamp(0, budget);
+        if (charBudget < 32 && buf.length > 0) break;
+        final trunc = content.length > charBudget && charBudget > 0
+            ? '${content.substring(0, charBudget)}...'
+            : content;
+        used += trunc.length + 32;
+        final role = history[i]['role'] == 'assistant' ? 'model' : 'user';
         buf.write('<start_of_turn>$role\n$trunc<end_of_turn>\n');
       }
     }
@@ -870,15 +904,19 @@ class InferenceEngine {
     final buf = StringBuffer();
     buf.write(
         '<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n$sys<|eot_id|>');
+    final budget = (_contextSize - _maxTokens) * 4;
+    var used = sys.length + msg.length + 48;
     if (history != null) {
-      final recent =
-          history.length > 4 ? history.sublist(history.length - 4) : history;
-      for (final m in recent) {
-        final content = m['content'] ?? '';
-        final trunc =
-            content.length > 300 ? '${content.substring(0, 300)}...' : content;
+      for (int i = history.length - 1; i >= 0; i--) {
+        final content = history[i]['content'] ?? '';
+        final charBudget = ((budget - used) ~/ 3).clamp(0, budget);
+        if (charBudget < 32 && buf.length > 0) break;
+        final trunc = content.length > charBudget && charBudget > 0
+            ? '${content.substring(0, charBudget)}...'
+            : content;
+        used += trunc.length + 32;
         buf.write(
-            '<|start_header_id|>${m['role'] ?? 'user'}<|end_header_id|>\n\n$trunc<|eot_id|>');
+            '<|start_header_id|>${history[i]['role'] ?? 'user'}<|end_header_id|>\n\n$trunc<|eot_id|>');
       }
     }
     buf.write(
