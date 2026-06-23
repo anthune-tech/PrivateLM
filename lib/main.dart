@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:path_provider/path_provider.dart';
 // import 'firebase_options.dart';
 import 'controllers/settings_controller.dart';
 import 'controllers/cloud_model_controller.dart';
@@ -61,7 +63,15 @@ void main() {
     }
 
     // Initialize Hive
-    await Hive.initFlutter();
+    try {
+      await Hive.initFlutter();
+    } catch (e) {
+      appLog.error('[Hive] Initialization failed', details: e);
+      // Reset Hive storage if corrupted
+      final dir = await getApplicationDocumentsDirectory();
+      await Directory(dir.path).delete(recursive: true);
+      await Hive.initFlutter();
+    }
 
     // Register global services
     await Get.putAsync(() => HiveService().init());

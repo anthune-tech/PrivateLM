@@ -68,8 +68,8 @@ class AppConstants {
   static const int defaultContextSize = 2048;
   static const String defaultLiteRtPerformanceMode = 'auto_fast';
   static const int defaultImageSteps = 1;
-  static const bool defaultImageGenForceCpu = true;
-  static const int defaultImageGenGpuGuardMb = 1843; // 1.8 GB
+  static const bool defaultImageGenForceCpu = false;
+  static const int defaultImageGenGpuGuardMb = 2048; // 2.0 GB — matches standard SD model size
   static const int defaultImageGenSize = 0; // 0 = Auto recommended
   static const double defaultFontScale = 0.95; // 4th slider stop, "Small" default
 

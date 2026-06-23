@@ -361,10 +361,16 @@ class InferenceEngine {
       print('[Inference] generateChat() started (${messages.length} messages)');
     } catch (e) {
       print('[Inference] generateChat() failed: $e — fallback to generate()');
+      if (_controller == null) {
+        return 'ERROR: Model was unloaded during generation.';
+      }
       try {
-        await _controller!.stop();
+        await _controller?.stop();
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 100));
+      if (_controller == null) {
+        return 'ERROR: Model was unloaded during generation.';
+      }
       final fullPrompt =
           _buildPrompt(prompt, conversationHistory, systemPrompt, modelName);
       stream = _controller!.generate(
@@ -624,9 +630,13 @@ class InferenceEngine {
     final stopCallback = _onStop;
     _onStop = null;
     stopCallback?.call();
-    unawaited(_subscription?.cancel() ?? Future<void>.value());
+    await (_subscription?.cancel() ?? Future<void>.value());
     if (_isLiteRt) {
       _liteConversationHasMessages = true;
+      try {
+        await _liteConversation?.dispose();
+      } catch (_) {}
+      _liteConversation = null;
       return;
     }
     try {

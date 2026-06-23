@@ -73,6 +73,10 @@ android {
         testImplementation("org.mockito:mockito-core:5.0.0")
     }
 
+    packagingOptions {
+        pickFirsts = ["**/libomp.so", "**/libc++_shared.so"]
+    }
+
     testOptions {
         unitTests.all {
             useJUnitPlatform()
